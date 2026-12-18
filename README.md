@@ -14,7 +14,7 @@ A single Telegram channel can miss an alert, post it late, or get a detail wrong
 - Each field is confirmed separately. The source (the place) and each target area need support from two distinct channels, and a new alert also needs a confirmed target. A field that only one channel mentions is left out rather than guessed.
 - Repeated posts from the same channel never count as independent confirmation.
 
-In daily use it has served a WhatsApp group of 60+ subscribers, with about 5 seconds from the Telegram post to the WhatsApp message (measurements from the running instance).
+In daily use it has served a WhatsApp group of 70+ subscribers, with about 5 seconds from the Telegram post to the WhatsApp message (measurements from the running instance).
 
 ## Pipeline
 
