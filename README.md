@@ -1,99 +1,106 @@
-# First Alert 🚨
+# First Alert
 
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github)](https://github.com/avielshaar/first-alert)
-[![Node.js](https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Google Gemini](https://img.shields.io/badge/Google_Gemini-AI_Classification-8E75C2?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
+A Telegram to WhatsApp alert relay for Israeli news channels. It watches a set of Telegram channels, classifies what they post in Hebrew, and publishes one alert to a WhatsApp group only when two different channels report the same event.
 
-> A Telegram-to-WhatsApp alert aggregation pipeline using AI intent classification, deterministic Hebrew data extraction, and cross-channel confirmation.
+There is no live demo: the app is a long running Node process that holds a Telegram connection and a headless WhatsApp Web session, so it runs on a machine you control rather than on a static host.
 
-This README describes the `beta` implementation. The application monitors multiple Telegram channels and publishes to **one exact-name WhatsApp group**.
+**Stack:** Node.js 22 · GramJS (Telegram MTProto) · whatsapp-web.js · Google Gemini · Jest · Docker
 
----
+## Why it needs two sources
 
-## System architecture
+A single Telegram channel can miss an alert, post it late, or get a detail wrong. First Alert treats one channel's post as a claim, not a fact:
 
-```text
-WhatsApp authentication + exact target-group selection
+- An event is published only after at least two distinct configured channels report it. `MIN_CHANNELS_TO_ACT` is fixed at 2 in `src/config.js`, not an environment variable.
+- Each field is confirmed separately. The source (the place) and each target area need support from two distinct channels, and a new alert also needs a confirmed target. A field that only one channel mentions is left out rather than guessed.
+- Repeated posts from the same channel never count as independent confirmation.
+
+In daily use it has served a WhatsApp group of 60+ subscribers, with about 5 seconds from the Telegram post to the WhatsApp message (measurements from the running instance).
+
+## Pipeline
+
+```
+WhatsApp login and exact target group selection
         ↓
-Telegram MTProto polling
+Telegram MTProto polling, oldest first
         ↓
-Chronological ingestion + persisted per-channel cursors
+Persisted per channel cursors
         ↓
-Hybrid classifier (deterministic rules + Gemini intent)
+Hybrid classifier: Hebrew rules first, then Gemini intent
         ↓
-Persisted event correlation + field-level confirmation
+Event correlation and field level confirmation
         ↓
-WhatsApp alerts and updates + retry-aware processing
+WhatsApp alert or update, retry aware
         ↓
 One target WhatsApp group
 ```
 
-## Key features
+## What it does
 
-- **Ordered Telegram ingestion:** Uses GramJS to read new messages oldest-first from a persisted cursor for each channel. A cursor advances only after the processor reports success and the cursor write succeeds. Empty/non-text messages are skipped and acknowledged.
-- **Hybrid classification:** Hebrew blacklist rules reject blocked content before calling Gemini. Gemini classifies intent as `LAUNCH_REPORT`, `UPDATE_TO_LAST`, or `IRRELEVANT`; deterministic rules extract source, target regions, and time, and can override the AI category. Pure region-only fragments are classified deterministically without a Gemini request and can contribute evidence only when they match one unique, recent incident.
-- **Two-channel confirmation:** Initial alerts and updates pass the same distinct-channel gate. `MIN_CHANNELS_TO_ACT` is hardcoded to `2` in `src/config.js`, not an environment variable. Repeated messages from one channel do not count as independent confirmation.
-- **Field-level verification:** Source and each target area need support from two distinct channels. A new alert also requires a confirmed target. An unconfirmed source is left blank for the WhatsApp formatter; unconfirmed target additions are withheld rather than inherited as new evidence.
-- **ETA reconciliation:** Relative times use the original Telegram message timestamp and are formatted in `Asia/Jerusalem`. Hebrew future durations, singular minutes, and fractional-hour expressions are supported; elapsed or negated durations are not converted into future ETAs. A clearly labeled ETA clock time is preferred over unrelated report timestamps, and conflicting time candidates are omitted rather than guessed. Time reconciliation uses the latest valid estimate from each channel and needs at least two channels. A spread of up to three minutes produces a midpoint for two estimates or a median for three or more. Larger disagreements produce a range, with a median added for three or more estimates. Midnight crossings are handled.
-- **Event correlation and deduplication:** Compatible partial reports are merged into one event. Conflicting known sources or disjoint targets are kept separate; ambiguous partial matches are not guessed. Each published event retains its own verified baseline, so a delayed report for an older concurrent incident is not compared against an unrelated alert that was published later. The event context window is two minutes of inactivity. Recent publications are used as a deduplication/update baseline for a separate configurable window.
-- **Follow-up evidence:** Successfully published events stay open briefly so later channel reports can confirm omitted fields or refine the ETA. New information is published only after its field-level confirmation rules are met.
-- **Retry-aware processing:** Gemini transport/schema failures request a retry rather than becoming irrelevant messages. Selected temporary API errors are retried up to three attempts with backoff. Failed WhatsApp delivery retains pending event state and holds the current Telegram cursor; delivery-pending events are excluded from ordinary context-window cleanup.
-- **Restart recovery:** Telegram cursors, processor state, Telegram sessions, and WhatsApp authentication default to `./data`. Cursor and processor state use temporary-file writes followed by rename. Malformed cursor values and invalid publication baselines are rejected; recoverable per-incident publication state is restored across restarts. Invalid saved cursor or processor state fails closed instead of silently starting over.
-- **WhatsApp lifecycle handling:** Exact group matching, legacy auth migration, reconnect scheduling, duplicate-initialization guards, stale-client event checks, retryable group discovery, Telegram-startup recovery, and shutdown cleanup are implemented.
+- **Ordered ingestion.** GramJS reads new messages per channel from a persisted cursor, oldest first. A cursor advances only after the processor succeeds and the cursor write succeeds. Empty and non-text messages are skipped and acknowledged.
+- **Hybrid classification.** Hebrew blacklist rules reject blocked content before any API call. Gemini then classifies the message as `LAUNCH_REPORT`, `UPDATE_TO_LAST` or `IRRELEVANT`, while deterministic rules extract source, target areas and time and can override the AI category. A message that only names a region is classified without a Gemini call and can still support an open event if it matches exactly one recent incident.
+- **Event correlation.** Compatible partial reports merge into one event. Conflicting known sources or disjoint targets stay separate, and an ambiguous partial match is not guessed onto an event. The context window is two minutes of inactivity, and each published event keeps its own verified baseline so a delayed report for an older incident is not compared with a newer, unrelated alert.
+- **ETA reconciliation.** Relative times are resolved against the original Telegram timestamp in `Asia/Jerusalem`. Hebrew future durations, singular minutes and fractional hours are supported; elapsed or negated durations are not turned into a future ETA. Conflicting candidates are dropped instead of guessed. Estimates from two or more channels are reconciled: up to three minutes of spread gives a midpoint (two estimates) or a median (three or more), a wider spread gives a range, and midnight crossings are handled.
+- **Follow ups.** A published event stays open briefly so later reports can confirm omitted fields or refine the ETA. New information is published only after its own field level confirmation.
+- **Deduplication.** Recent publications are used as a baseline for a separate configurable window, so the same incident is not published twice.
+- **Retry aware delivery.** Gemini transport or schema failures request a retry instead of being treated as irrelevant. Selected temporary API errors retry up to three attempts with backoff. A failed WhatsApp delivery keeps the pending event and holds the Telegram cursor, and pending deliveries are excluded from context window cleanup.
+- **Restart recovery.** Telegram cursors, processor state, the Telegram session and WhatsApp auth default to `./data`. Cursor and processor state are written to a temporary file and renamed, malformed or invalid state fails closed instead of silently starting over, and the saved publication baseline is restored across restarts.
+- **WhatsApp lifecycle.** Exact group name matching, legacy auth migration, reconnect scheduling, duplicate initialisation guards, stale client checks, retryable group discovery and shutdown cleanup.
 
-## Tech stack
+## Stack
 
-- Runtime: Node.js 22, used by CI and the Docker image
-- AI: Google GenAI SDK (`@google/genai`); default model string: `gemini-3.5-flash-lite`
-- Telegram: `telegram` (GramJS MTProto user-account client), `input`
-- WhatsApp: `whatsapp-web.js` 1.34.7 with a local compatibility patch, Puppeteer 25.13.0, and `qrcode-terminal`
-- Configuration: `dotenv`
-- Tests: Jest
-- Dependency compatibility patch: `patch-package`; `package.json` pins the WhatsApp Web client’s Puppeteer dependency to 25.13.0 through an override, with the lockfile regenerated and the local patch confirmed to apply in CI.
+| | |
+| --- | --- |
+| Runtime | Node.js 22 (CI and the Docker image) |
+| Telegram | `telegram` (GramJS, a user account client) and `input` |
+| WhatsApp | `whatsapp-web.js` 1.34.7 with a local patch, Puppeteer 25.13.0, `qrcode-terminal` |
+| AI | `@google/genai`, default model `gemini-3.5-flash-lite`, overridable with `GEMINI_MODEL` |
+| Config | `dotenv` |
+| Tests | Jest |
+| Packaging | Docker, `patch-package` |
 
-`GEMINI_MODEL` can override the code default. Model availability and API access must be checked with the Google account used for deployment; the unit tests mock Gemini and do not establish live model availability.
+The local patch (`patches/whatsapp-web.js+1.34.7.patch`) normalises internal IDs and isolates failures while resolving chats and metadata. `package.json` pins the client's Puppeteer through an `overrides` entry.
 
-## Project structure
+Model availability and API access depend on the Google account you deploy with. The unit tests mock Gemini, so they do not prove a live model works.
 
-```text
+## Project layout
+
+```
 first-alert/
-├── .github/workflows/tests.yml
-├── patches/
-│   └── whatsapp-web.js+1.34.7.patch
 ├── src/
 │   ├── clients/
-│   │   ├── telegram.js
-│   │   ├── telegram-cursor-store.js
-│   │   ├── whatsapp.js
-│   │   ├── whatsapp-helpers.js
+│   │   ├── telegram.js               polling, oldest first, per channel cursor
+│   │   ├── telegram-cursor-store.js  atomic cursor file
+│   │   ├── whatsapp.js               client, group selection, delivery
+│   │   ├── whatsapp-helpers.js       formatting and group matching
 │   │   └── handlers/ready.js
+│   ├── domain/
+│   │   ├── event-correlation.js      merging and incident identity
+│   │   ├── field-verification.js     two channel support per field
+│   │   └── message-evidence.js       evidence extracted from a message
+│   ├── infrastructure/
+│   │   └── processor-state-file.js   atomic processor state
 │   ├── messaging/
-│   │   ├── classifier.js
-│   │   └── processor.js
+│   │   ├── classifier.js             Hebrew rules plus Gemini
+│   │   └── processor.js              orchestration and publication
 │   ├── utils/logger.js
 │   ├── config.js
-│   └── index.js
-├── tests/                # Classifier, ETA edge cases, field-verification matrix, processor, state, and lifecycle tests
-├── data/                 # Created at runtime; ignored by Git
-├── .dockerignore
-├── .env.example
-├── .gitignore
+│   └── index.js                      startup, shutdown, signals
+├── tests/                            16 files, 101 test cases
+├── patches/whatsapp-web.js+1.34.7.patch
+├── .github/workflows/tests.yml
 ├── Dockerfile
-├── PATCH_NOTES.md
-├── README.md
-├── package.json
-└── package-lock.json
+└── .env.example
 ```
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill in your own values:
+Copy `.env.example` to `.env` and fill it in:
 
 ```bash
 cp .env.example .env
 ```
 
-The checked-in example contains the basic credentials and destinations. The expanded example below includes the optional settings supported by the code:
+Required:
 
 ```env
 TELEGRAM_API_ID=your_telegram_api_id
@@ -103,126 +110,60 @@ TEST_CHANNELS=
 GEMINI_API_KEY=your_gemini_api_key
 WHATSAPP_GROUPS=YourExactWhatsAppGroupName
 WHATSAPP_INVITE_LINK=https://chat.whatsapp.com/your-invite-code
-
-# Optional overrides
-LOG_TIME_ZONE=Asia/Jerusalem
-GEMINI_MODEL=gemini-3.5-flash-lite
-LAST_PUBLISHED_DEDUP_WINDOW_MINUTES=15
-APP_DATA_DIR=./data
-TELEGRAM_CURSOR_FILE=./data/telegram-cursors.json
-FIRST_ALERT_STATE_FILE=./data/processor-state.json
-TELEGRAM_SESSION_FILE=./data/telegram_session
-WHATSAPP_AUTH_PATH=./data/wwebjs_auth
 ```
 
-### Required settings
-
-- `TELEGRAM_API_ID`: a positive safe integer for Telegram user-account authentication.
-- `TELEGRAM_API_HASH`: Telegram API hash.
-- `ALERT_CHANNELS` and/or `TEST_CHANNELS`: comma-separated channel identifiers. Startup requires at least one identifier across both lists, but publishing requires evidence from two distinct channels. Duplicates and empty entries are removed.
-- `GEMINI_API_KEY`: Google Gemini API key.
-- `WHATSAPP_GROUPS`: **one complete, exact group name**, despite the plural variable name. It is not a comma-separated destination list.
-- `WHATSAPP_INVITE_LINK`: required join-link text appended to outgoing alerts and updates. The application does not use it to join a group automatically.
-
-Startup reports these missing/invalid settings before creating messaging clients. It does not validate channel access, API credentials, invite-link format, or model availability in advance.
-
-`TEST_CHANNELS` is not a dry-run mode. Its channels are monitored alongside `ALERT_CHANNELS` and can contribute to real publications.
-
-The WhatsApp account must already have access to the target group. Exactly one group must match the configured name. No match, duplicate exact-name matches, or a same-name personal chat will not be selected. Initial Telegram startup occurs only after WhatsApp is ready and the group is found.
-
-### Optional settings
-
-| Setting | Default | Behavior |
+| Setting | Default | Notes |
 | --- | --- | --- |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model passed to the Google GenAI SDK. |
-| `LAST_PUBLISHED_DEDUP_WINDOW_MINUTES` | `15` | Lifetime of the previous-publication baseline; `0` disables reuse. Non-finite, negative, or overflowing values fall back to `10`, not `15`. |
-| `APP_DATA_DIR` | `./data` | Base directory for default Telegram session and WhatsApp auth paths only. |
-| `TELEGRAM_CURSOR_FILE` | `./data/telegram-cursors.json` | Per-channel Telegram cursor state. |
-| `FIRST_ALERT_STATE_FILE` | `./data/processor-state.json` | Pending events and previous-publication state. |
-| `TELEGRAM_SESSION_FILE` | `<APP_DATA_DIR>/telegram_session` | Telegram session file; overrides the base directory. |
-| `WHATSAPP_AUTH_PATH` | `<APP_DATA_DIR>/wwebjs_auth` | WhatsApp LocalAuth directory; overrides the base directory. |
-| `LOG_TIME_ZONE` | `Asia/Jerusalem` | Timezone used for log timestamps; use a valid IANA timezone such as `UTC`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model passed to the Google GenAI SDK |
+| `LOG_TIME_ZONE` | `Asia/Jerusalem` | Timezone for log timestamps |
+| `LAST_PUBLISHED_DEDUP_WINDOW_MINUTES` | `15` | Lifetime of the previous publication baseline, `0` disables it. A non-finite or negative value falls back to `10` |
+| `APP_DATA_DIR` | `./data` | Base directory for the default session and auth paths only |
+| `TELEGRAM_CURSOR_FILE` | `./data/telegram-cursors.json` | Per channel cursor state |
+| `FIRST_ALERT_STATE_FILE` | `./data/processor-state.json` | Pending events and publication baselines |
+| `TELEGRAM_SESSION_FILE` | `<APP_DATA_DIR>/telegram_session` | Telegram session file |
+| `WHATSAPP_AUTH_PATH` | `<APP_DATA_DIR>/wwebjs_auth` | WhatsApp LocalAuth directory |
 
-**Changing `APP_DATA_DIR` alone does not move the cursor or processor state files.** Set their path overrides too if relocating all runtime state. Mount every custom persistence location when running in Docker.
+A few things the code enforces that are easy to miss:
 
-The two-minute context window and the two-channel publication threshold are code constants, not supported environment settings. Legacy publication state without `verificationVersion: 1` is not reused as verified evidence.
+- `WHATSAPP_GROUPS` takes one exact group name despite the plural name. It is not a comma separated list.
+- `TEST_CHANNELS` is not a dry run mode. Those channels are monitored alongside `ALERT_CHANNELS` and can contribute to real publications.
+- `WHATSAPP_INVITE_LINK` is appended as text to outgoing messages. The app does not use it to join a group.
+- Startup validates that the settings exist and prints what is missing before creating any client. It does not check channel access, credential validity or model availability.
+- Changing `APP_DATA_DIR` alone does not move the cursor or state files. Set their paths too.
 
-## Logging and troubleshooting
+## Run it
 
-Every application log line uses one consistent format:
-
-```text
-[YYYY-MM-DD HH:mm:ss] [LEVEL] [Subsystem] message and diagnostic fields
-```
-
-Timestamps use `LOG_TIME_ZONE` (default: `Asia/Jerusalem`). Levels are `INFO` for normal flow, `WARN` for retries or waiting for more evidence, and `ERROR` for failed operations. Third-party `dotenv` startup tips are suppressed so they do not obscure application logs.
-
-Useful fields and transitions:
-
-- `[Telegram] Received message` records the channel, message ID, original Telegram timestamp, and cursor before processing. `[Telegram] Cursor persisted` confirms the new cursor was saved; if processing fails, the cursor stays put and the message is retried.
-- `[Classifier] ... category=IRRELEVANT | scope=message-by-itself` means only that the message is not actionable by itself. `next_step=check-contextual-follow-up` means the processor will still check whether it belongs to an open incident.
-- `[Correlation]` records whether a message created an event, merged into an existing event, or was attached as a region-only follow-up. It includes event ID, independent channel count, confirmed fields, and fields still awaiting confirmation.
-- `[Dispatch] action=SEND_NEW_ALERT` or `action=SEND_UPDATE` marks the delivery attempt. `[WhatsApp][Delivery]` records the destination and the fields included, and `[Dispatch] outcome=ALERT_DELIVERED` or `UPDATE_DELIVERED` records the processor's successful delivery transition.
-- A region-only message that cannot be matched uniquely is not guessed onto an event; the `[Correlation]` line explains why it was not attached.
-
-The log output includes message previews for classification diagnostics, but never prints Telegram/Gemini credentials. When sharing logs publicly, still review message text and group names for sensitive information.
-
-## Run locally
-
-Use Node.js 22 and run from the repository root:
+Use Node.js 22 from the repository root:
 
 ```bash
 npm ci
 npm start
 ```
 
-`npm ci` applies the committed WhatsApp Web patch through the `postinstall` script. Do not omit development dependencies or skip install scripts for the initial installation: `patch-package` is a development dependency needed at this stage.
+`npm ci` runs `patch-package` through the `postinstall` script, so do not skip install scripts or dev dependencies on the first install.
 
 On first launch:
 
 1. Scan the WhatsApp QR code with the account that can access the target group.
-2. After WhatsApp is ready and finds the group, complete Telegram authentication in the terminal: phone number, login code, and two-factor password if enabled.
-3. For each channel without a saved cursor, the application establishes a baseline at its latest message. **Existing channel history is not replayed on first setup.** Restarts resume after saved cursors and process the intervening backlog.
+2. Once WhatsApp is ready and the group is found, complete Telegram login in the terminal: phone number, code, and the two factor password if enabled.
+3. For each channel without a saved cursor, the app sets a baseline at the latest message. Existing history is not replayed on first setup; later restarts process the backlog since the saved cursor.
 
-Legacy `.telegram_session` is copied to the configured session file when that destination is absent. Legacy `.wwebjs_auth` is copied to the configured auth path and then removed after successful migration, provided the destination does not already exist. Existing destinations are not overwritten.
+Stop with `Ctrl+C` or `SIGTERM`; both shut the clients down and cancel scheduled WhatsApp reconnects.
 
-Stop with `Ctrl+C` or send `SIGTERM` to shut down the clients and cancel scheduled WhatsApp reconnects.
-
-## Run with Docker
-
-Build the image from the repository root:
+## Run it in Docker
 
 ```bash
 docker build -t first-alert .
-```
 
-The image uses `node:22-bookworm-slim`, installs Chromium runtime libraries, runs `npm ci` with the patch directory present, then prunes development dependencies without rerunning install scripts.
+# first run, interactive, for the QR code and the Telegram login
+docker run --name first-alert --env-file .env -v "$PWD/data:/app/data" -it first-alert
 
-For first-time interactive authentication, keep the terminal attached:
-
-```bash
-docker run --name first-alert --env-file .env \
-  -v "$PWD/data:/app/data" -it first-alert
-```
-
-Stop the interactive container before starting an unattended run with the same mounted state:
-
-```bash
-docker run --name first-alert-service --env-file .env \
-  -v "$PWD/data:/app/data" -d first-alert
-```
-
-Watch logs if authentication or group selection needs attention:
-
-```bash
+# afterwards, unattended, same mounted state
+docker run --name first-alert-service --env-file .env -v "$PWD/data:/app/data" -d first-alert
 docker logs -f first-alert-service
 ```
 
-Use one running instance per state directory. The state files use fixed temporary-file names and have no cross-process locking. Removing a container does not remove its bind-mounted `data` directory.
-
-Do not commit `.env`, other `.env.*` files except `.env.example`, session data, or runtime state. Git and Docker ignore the default sensitive paths; custom paths outside them need their own ignore rules. Back up sessions and state securely, since they include account access and retained Telegram message content.
-
-If cursor state is malformed or has an invalid cursor for a configured channel, fresh baselining is refused. Unsupported, malformed, or unreadable processor state also prevents startup. Back up and repair the affected file before restarting. Deleting state is not a harmless reset: it can lose pending evidence and cause Telegram to baseline past unprocessed messages.
+The image is `node:22-bookworm-slim` with the Chromium runtime libraries, `npm ci` with the patch, then a prune of dev dependencies. Run one instance per state directory: the state files use fixed temporary names and have no cross process locking. Removing a container does not remove its bind mounted `data` directory.
 
 ## Tests and CI
 
@@ -230,34 +171,37 @@ If cursor state is malformed or has an invalid cursor for a configured channel, 
 npm test
 ```
 
-The test suite covers:
+The 101 test cases cover configuration validation and channel list deduplication; cursor recovery, malformed state and atomic writes; deterministic extraction, Gemini failures and response parsing, and JSON encoded untrusted message content in the prompt; processor state recovery and event id collisions; distinct channel confirmation for alerts and updates; per field corroboration and withheld single channel fields; ETA midpoint, median and range behaviour with midnight crossings; publication baseline expiry; WhatsApp auth migration and exact unique group selection; and the WhatsApp lifecycle.
 
-- Configuration validation and channel-list deduplication.
-- Cursor recovery, malformed state, invalid cursors, and atomic writes.
-- Deterministic target/time extraction, Gemini failures and response parsing, the configured model string, and JSON-encoded untrusted Telegram content in the prompt.
-- Processor state recovery, invalid pending events, and event-ID collision checks.
-- Distinct-channel confirmation for alerts and updates, source separation, message retry deduplication, and failed deliveries surviving context-window expiration.
-- Per-field corroboration, withheld single-channel fields, legacy unverified baselines, ETA midpoint/median/range behavior, third-channel refinements, and midnight crossings.
-- Previous-publication expiration, WhatsApp auth migration, and exact unique group selection.
+GitHub Actions (`.github/workflows/tests.yml`) runs on pushes and pull requests to `main`, `master` and `beta`: `npm ci`, an informational report of the full dependency audit, a blocking `npm audit --omit=dev`, a syntax check over `src` and `tests`, the Jest suite, and a Docker build that installs Chrome and runs a Chromium smoke test against the production dependency graph.
 
-GitHub Actions runs on pushes and pull requests targeting `main`, `master`, and `beta`. It uses Node.js 22 and performs:
+A green build does not prove a live authenticated Telegram, Gemini and WhatsApp session.
 
-1. `npm ci`, including patch application.
-2. Full dependency audit reporting (informational) and a blocking production-only audit (`npm audit --omit=dev`).
-3. JavaScript syntax checks across `src` and `tests`.
-4. Jest tests.
-5. A Docker image build that explicitly installs Chrome and runs a Chromium page smoke test against the production `whatsapp-web.js`/Puppeteer dependency graph.
+## Logging
 
-Unit tests and a successful image build do not validate a live authenticated Telegram/Gemini/WhatsApp session.
+Every line uses one format:
 
-## Operational limits and security
+```text
+[YYYY-MM-DD HH:mm:ss] [LEVEL] [Subsystem] message and diagnostic fields
+```
 
-- **Not exactly-once delivery:** WhatsApp can accept a message before a crash or failed local state write. A retry or restart can send a duplicate. There is no provider-side idempotency key or transactional outbox.
-- **Retries are not a delivery guarantee:** Pending delivery state and its verified publication baseline are now saved together after successful delivery; callback exceptions keep the event pending. This improves local consistency but is not a transactional outbox, and live recovery after outages and restarts still needs testing.
-- **Short-lived evidence:** Ordinary pending events expire after two minutes of inactivity when cleanup next runs. Cross-channel confirmation means distinct configured channels, not proof that those channels have independent original sources.
-- **WhatsApp Web compatibility:** The committed `whatsapp-web.js@1.34.7` patch normalizes internal IDs and isolates failures while resolving chats/channels and metadata. It touches private WhatsApp Web structures; revalidate patch application and a real authenticated session after client or web changes.
-- **Dependency audit (latest CI result):** The full development graph reports 23 findings (19 moderate, 4 high); `npm audit --omit=dev` reports 0 known production vulnerabilities after the Puppeteer override. The remaining high findings are in development tooling (including `patch-package` and transitive dependencies). The full-graph audit is informational, while production audit blocks CI. Re-run both audits after dependency changes, and do not force-downgrade tooling without compatibility tests.
-- **Browser runtime smoke test:** The Docker build explicitly clears partial Puppeteer cache, installs Chrome (using `unzip` for extraction), then launches Chromium and verifies a page title. This catches basic module, browser-download, and runtime-library issues, but it is not an authenticated WhatsApp test.
-- **Browser isolation:** The WhatsApp client launches Puppeteer with sandbox-disabling flags. Account for this when deciding where and how to run it.
+Timestamps use `LOG_TIME_ZONE`. Levels are `INFO` for normal flow, `WARN` for retries or waiting for more evidence, and `ERROR` for failures. Useful transitions:
 
-This project aggregates channel reports; corroboration and AI classification do not establish that a report is official or correct. Use official emergency guidance for safety decisions.
+- `[Telegram] Received message` records channel, message id, original timestamp and the cursor before processing. `[Telegram] Cursor persisted` confirms the new cursor was saved.
+- `[Classifier] ... category=IRRELEVANT | scope=message-by-itself` means the message is not actionable alone; `next_step=check-contextual-follow-up` means it is still checked against open incidents.
+- `[Correlation]` says whether a message created an event, merged into one, or was attached as a region only follow up, with the independent channel count and the fields still awaiting confirmation.
+- `[Dispatch] action=SEND_NEW_ALERT` or `SEND_UPDATE` marks a delivery attempt, `[WhatsApp][Delivery]` records the destination and the fields sent, and `[Dispatch] outcome=ALERT_DELIVERED` records the successful transition.
+
+Logs include message previews for classification diagnostics but never print Telegram or Gemini credentials. Review message text and group names before sharing logs.
+
+## Limits
+
+- **Not exactly once.** WhatsApp can accept a message before a crash or a failed local state write, so a retry or restart can send a duplicate. There is no provider side idempotency key and no transactional outbox.
+- **Confirmation is about channels, not truth.** Two configured channels agreeing does not prove two independent original sources, and corroboration does not make a report official. For safety decisions use official emergency guidance.
+- **Short lived evidence.** Ordinary pending events expire after two minutes of inactivity when cleanup runs next.
+- **WhatsApp Web compatibility.** The patch touches private WhatsApp Web structures, so revalidate it after any client or web change, and against a real authenticated session.
+- **Browser isolation.** The WhatsApp client launches Puppeteer with sandbox disabling flags. Decide where to run it with that in mind.
+- **Running a number through automation.** WhatsApp may act against a number that drives a headless session. Use a dedicated number if you plan to keep it running.
+- **Dependency audit.** The production dependency graph must pass `npm audit --omit=dev` in CI. The full development graph is reported but does not block, so dev tooling advisories can show up in the CI log.
+
+Never commit `.env`, session data or runtime state. Git and Docker ignore the default sensitive paths; custom paths need their own ignore rules. Back up sessions and state securely, because they contain account access and retained message content.
