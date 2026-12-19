@@ -85,7 +85,7 @@ first-alert/
 │   ├── utils/logger.js
 │   ├── config.js
 │   └── index.js                      startup, shutdown, signals
-├── tests/                            17 files, 198 test cases
+├── tests/                            18 files, 205 test cases
 ├── patches/whatsapp-web.js+1.34.7.patch
 ├── .github/workflows/tests.yml
 ├── Dockerfile
@@ -115,6 +115,8 @@ WHATSAPP_INVITE_LINK=https://chat.whatsapp.com/your-invite-code
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model passed to the Google GenAI SDK |
+| `GROQ_API_KEY` | _(unset)_ | Optional fallback AI provider: when set, classification falls back to Groq if Gemini fails after retries. Unset keeps the previous behaviour |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model used for the fallback; requires `GROQ_API_KEY` |
 | `LOG_TIME_ZONE` | `Asia/Jerusalem` | Timezone for log timestamps |
 | `LAST_PUBLISHED_DEDUP_WINDOW_MINUTES` | `15` | Lifetime of the previous publication baseline, `0` disables it. A non-finite or negative value falls back to `10` |
 | `APP_DATA_DIR` | `./data` | Base directory for the default session and auth paths only |
@@ -171,7 +173,7 @@ The image is `node:22-bookworm-slim` with the Chromium runtime libraries, `npm c
 npm test
 ```
 
-The 198 test cases cover configuration validation and channel list deduplication; cursor recovery, malformed state and atomic writes; deterministic extraction, Gemini failures and response parsing, and JSON encoded untrusted message content in the prompt; processor state recovery and event id collisions; distinct channel confirmation for alerts and updates; per field corroboration and withheld single channel fields; ETA midpoint, median and range behaviour with midnight crossings; publication baseline expiry; WhatsApp auth migration and exact unique group selection; and the WhatsApp lifecycle.
+The 205 test cases cover configuration validation and channel list deduplication; cursor recovery, malformed state and atomic writes; deterministic extraction, Gemini failures, Groq fallback classification, and response parsing, and JSON encoded untrusted message content in the prompt; processor state recovery and event id collisions; distinct channel confirmation for alerts and updates; per field corroboration and withheld single channel fields; ETA midpoint, median and range behaviour with midnight crossings; publication baseline expiry; WhatsApp auth migration and exact unique group selection; and the WhatsApp lifecycle.
 
 GitHub Actions (`.github/workflows/tests.yml`) runs on pushes and pull requests to `main`, `master` and `beta`: `npm ci`, an informational report of the full dependency audit, a blocking `npm audit --omit=dev`, a syntax check over `src` and `tests`, the Jest suite, and a Docker build that installs Chrome and runs a Chromium smoke test against the production dependency graph.
 

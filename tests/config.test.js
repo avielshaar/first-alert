@@ -91,4 +91,24 @@ describe("configuration validation", () => {
             expect(validateConfig(env)).toContain("TELEGRAM_API_ID must be a positive integer.");
         }
     );
+
+    test("accepts optional Groq fallback settings and rejects malformed ones", () => {
+        const env = {
+            TELEGRAM_API_ID: "123456",
+            TELEGRAM_API_HASH: "hash",
+            ALERT_CHANNELS: "-1001",
+            GEMINI_API_KEY: "gemini-key",
+            WHATSAPP_GROUPS: "group",
+            WHATSAPP_INVITE_LINK: "https://chat.whatsapp.com/example",
+        };
+        expect(validateConfig(env)).toEqual([]);
+        expect(validateConfig({ ...env, GROQ_API_KEY: "groq-key" })).toEqual([]);
+        expect(validateConfig({ ...env, GROQ_API_KEY: "groq-key", GROQ_MODEL: "openai/gpt-oss-20b" })).toEqual([]);
+        expect(validateConfig({ ...env, GROQ_API_KEY: "two words" }))
+            .toContain("GROQ_API_KEY must not contain whitespace.");
+        expect(validateConfig({ ...env, GROQ_MODEL: "openai/gpt-oss-20b" }))
+            .toContain("GROQ_MODEL requires GROQ_API_KEY to be set.");
+        expect(validateConfig({ ...env, GROQ_API_KEY: "groq-key", GROQ_MODEL: "not a model!" }))
+            .toContain("GROQ_MODEL must be a valid Groq model ID (for example openai/gpt-oss-20b).");
+    });
 });

@@ -83,6 +83,18 @@ function validateConfig(env = process.env) {
     if (!String(env.GEMINI_API_KEY || "").trim()) {
         errors.push("GEMINI_API_KEY is required.");
     }
+    // Optional Groq fallback: only validated when configured, so existing
+    // deployments without it keep starting exactly as before.
+    const groqApiKey = String(env.GROQ_API_KEY || "");
+    if (groqApiKey.trim() && /\s/.test(groqApiKey.trim())) {
+        errors.push("GROQ_API_KEY must not contain whitespace.");
+    }
+    const groqModel = String(env.GROQ_MODEL || "").trim();
+    if (groqModel && !groqApiKey.trim()) {
+        errors.push("GROQ_MODEL requires GROQ_API_KEY to be set.");
+    } else if (groqModel && !/^[\w.\/-]+$/.test(groqModel)) {
+        errors.push("GROQ_MODEL must be a valid Groq model ID (for example openai/gpt-oss-20b).");
+    }
     if (!String(env.WHATSAPP_GROUPS || "").trim()) {
         errors.push("WHATSAPP_GROUPS must contain the exact target WhatsApp group name.");
     }

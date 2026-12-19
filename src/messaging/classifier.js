@@ -8,6 +8,16 @@ const { log } = require("../utils/logger");
 const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 // Override without a code change if Google retires or changes model availability again.
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+// Optional fallback provider. When GROQ_API_KEY is set, a Gemini failure
+// (after retries) falls back to Groq's OpenAI-compatible chat API so a
+// Google outage does not stall alerts. Without the key, behaviour is
+// exactly as before: PROCESSING_ERROR and Telegram redelivery.
+// Default model: a production (non-preview) free-tier Groq model; the
+// classification task is a simple 3-way intent decision, so the smaller
+// model is enough and answers faster. Override with GROQ_MODEL.
+const GROQ_DEFAULT_MODEL = "openai/gpt-oss-20b";
+const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_TIMEOUT_MS = 10000;
 
 const STRICT_BLACKLIST = [
     "חזלש", "חזל\"ש", "שווא", "תרגיל", "יירוט מוצלח", "יורטו", "יורט", 
@@ -111,6 +121,45 @@ async function callAIWithRetry(prompt, maxRetries = 3) {
         }
     }
     throw new Error("Gemini request failed after retries.");
+}
+
+function parseClassification(responseText, provider) {
+    const jsonMatch = typeof responseText === "string" ? responseText.match(/\{[\s\S]*\}/) : null;
+    if (!jsonMatch) throw new Error(`${provider} returned no valid JSON object.`);
+
+    const parsed = JSON.parse(jsonMatch[0]);
+    const allowedCategories = new Set(["LAUNCH_REPORT", "UPDATE_TO_LAST", "IRRELEVANT"]);
+    if (!parsed || !allowedCategories.has(parsed.category) || typeof parsed.reasoning !== "string") {
+        throw new Error(`${provider} response did not match the expected classification schema.`);
+    }
+    return parsed;
+}
+
+async function callGroqFallback(prompt) {
+    const apiKey = String(process.env.GROQ_API_KEY || "").trim();
+    const model = String(process.env.GROQ_MODEL || "").trim() || GROQ_DEFAULT_MODEL;
+    const response = await fetch(GROQ_API_URL, {
+        method: "POST",
+        headers: {
+            "Authorization": `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: prompt }],
+            temperature: 0,
+            reasoning_effort: "low",
+            max_completion_tokens: 512,
+        }),
+        signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+        throw new Error(`Groq request failed with status ${response.status}.`);
+    }
+    const data = await response.json();
+    const content = data && Array.isArray(data.choices) && data.choices[0] &&
+        data.choices[0].message ? data.choices[0].message.content : null;
+    return parseClassification(content, "Groq");
 }
 
 function mergeAndCleanTargets(oldStr, newStr) {
@@ -354,15 +403,21 @@ async function classifyMessage(channelId, messageText, lastPublished, messageTim
     let aiReasoning;
 
     try {
-        const result = await callAIWithRetry(prompt);
-        const responseText = result && typeof result.text === "string" ? result.text : null;
-        const jsonMatch = typeof responseText === "string" ? responseText.match(/\{[\s\S]*\}/) : null;
-        if (!jsonMatch) throw new Error("Gemini returned no valid JSON object.");
-
-        const parsed = JSON.parse(jsonMatch[0]);
-        const allowedCategories = new Set(["LAUNCH_REPORT", "UPDATE_TO_LAST", "IRRELEVANT"]);
-        if (!parsed || !allowedCategories.has(parsed.category) || typeof parsed.reasoning !== "string") {
-            throw new Error("Gemini response did not match the expected classification schema.");
+        let parsed;
+        try {
+            const result = await callAIWithRetry(prompt);
+            const responseText = result && typeof result.text === "string" ? result.text : null;
+            parsed = parseClassification(responseText, "Gemini");
+        } catch (geminiError) {
+            if (!String(process.env.GROQ_API_KEY || "").trim()) throw geminiError;
+            const geminiMessage = String(geminiError && geminiError.message ? geminiError.message : geminiError);
+            log(`[AI] Gemini classification failed, trying Groq fallback | channel=${channelId} | model=${GEMINI_MODEL} | error=${geminiMessage}`, "WARN");
+            try {
+                parsed = await callGroqFallback(prompt);
+            } catch (groqError) {
+                const groqMessage = String(groqError && groqError.message ? groqError.message : groqError);
+                throw new Error(`Gemini failed (${geminiMessage}); Groq fallback failed (${groqMessage}).`);
+            }
         }
         aiCategory = parsed.category;
         aiReasoning = parsed.reasoning;
