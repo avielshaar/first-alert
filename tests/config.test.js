@@ -30,6 +30,53 @@ describe("configuration validation", () => {
         ]);
     });
 
+    test.each(["abc", "-1001,news", "12.5", "0", "9007199254740992"])(
+        "rejects non-numeric channel ID %p",
+        channels => {
+            const env = {
+                TELEGRAM_API_ID: "123456",
+                TELEGRAM_API_HASH: "hash",
+                ALERT_CHANNELS: channels,
+                GEMINI_API_KEY: "key",
+                WHATSAPP_GROUPS: "group",
+                WHATSAPP_INVITE_LINK: "https://chat.whatsapp.com/example",
+            };
+            expect(validateConfig(env))
+                .toContain("ALERT_CHANNELS and TEST_CHANNELS must contain only numeric Telegram channel IDs.");
+        }
+    );
+
+    test.each(["not-a-url", "chat.whatsapp.com/example", "http://chat.whatsapp.com/example"])(
+        "rejects invalid WhatsApp invite link %p",
+        inviteLink => {
+            const env = {
+                TELEGRAM_API_ID: "123456",
+                TELEGRAM_API_HASH: "hash",
+                ALERT_CHANNELS: "-1001",
+                GEMINI_API_KEY: "key",
+                WHATSAPP_GROUPS: "group",
+                WHATSAPP_INVITE_LINK: inviteLink,
+            };
+            expect(validateConfig(env)).toContain("WHATSAPP_INVITE_LINK must be a valid https URL.");
+        }
+    );
+
+    test("rejects an invalid log time zone instead of crashing later", () => {
+        const env = {
+            TELEGRAM_API_ID: "123456",
+            TELEGRAM_API_HASH: "hash",
+            ALERT_CHANNELS: "-1001",
+            GEMINI_API_KEY: "key",
+            WHATSAPP_GROUPS: "group",
+            WHATSAPP_INVITE_LINK: "https://chat.whatsapp.com/example",
+            LOG_TIME_ZONE: "Not/AZone",
+        };
+        expect(validateConfig(env))
+            .toContain("LOG_TIME_ZONE must be a valid IANA time zone name (for example Asia/Jerusalem).");
+        expect(validateConfig({ ...env, LOG_TIME_ZONE: "Asia/Jerusalem" })).toEqual([]);
+        expect(validateConfig({ ...env, LOG_TIME_ZONE: "" })).toEqual([]);
+    });
+
     test.each(["", "abc", "123abc", "-1", "1.5", "9007199254740992"])(
         "rejects invalid Telegram API ID %p",
         apiId => {

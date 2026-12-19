@@ -74,8 +74,11 @@ function validateConfig(env = process.env) {
     if (!String(env.TELEGRAM_API_HASH || "").trim()) {
         errors.push("TELEGRAM_API_HASH is required.");
     }
-    if (parseChannelIds(env.ALERT_CHANNELS, env.TEST_CHANNELS).length === 0) {
+    const channelIds = parseChannelIds(env.ALERT_CHANNELS, env.TEST_CHANNELS);
+    if (channelIds.length === 0) {
         errors.push("Configure at least one channel in ALERT_CHANNELS or TEST_CHANNELS.");
+    } else if (channelIds.some(id => !/^-?\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) === 0)) {
+        errors.push("ALERT_CHANNELS and TEST_CHANNELS must contain only numeric Telegram channel IDs.");
     }
     if (!String(env.GEMINI_API_KEY || "").trim()) {
         errors.push("GEMINI_API_KEY is required.");
@@ -83,8 +86,27 @@ function validateConfig(env = process.env) {
     if (!String(env.WHATSAPP_GROUPS || "").trim()) {
         errors.push("WHATSAPP_GROUPS must contain the exact target WhatsApp group name.");
     }
-    if (!String(env.WHATSAPP_INVITE_LINK || "").trim()) {
+    const inviteLink = String(env.WHATSAPP_INVITE_LINK || "").trim();
+    if (!inviteLink) {
         errors.push("WHATSAPP_INVITE_LINK is required.");
+    } else {
+        let inviteUrl = null;
+        try {
+            inviteUrl = new URL(inviteLink);
+        } catch {
+            inviteUrl = null;
+        }
+        if (!inviteUrl || inviteUrl.protocol !== "https:") {
+            errors.push("WHATSAPP_INVITE_LINK must be a valid https URL.");
+        }
+    }
+    const logTimeZone = String(env.LOG_TIME_ZONE || "").trim();
+    if (logTimeZone) {
+        try {
+            new Intl.DateTimeFormat("en-CA", { timeZone: logTimeZone });
+        } catch {
+            errors.push("LOG_TIME_ZONE must be a valid IANA time zone name (for example Asia/Jerusalem).");
+        }
     }
 
     return errors;

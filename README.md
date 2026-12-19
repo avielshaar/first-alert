@@ -85,7 +85,7 @@ first-alert/
 │   ├── utils/logger.js
 │   ├── config.js
 │   └── index.js                      startup, shutdown, signals
-├── tests/                            17 files, 188 test cases
+├── tests/                            17 files, 198 test cases
 ├── patches/whatsapp-web.js+1.34.7.patch
 ├── .github/workflows/tests.yml
 ├── Dockerfile
@@ -171,7 +171,7 @@ The image is `node:22-bookworm-slim` with the Chromium runtime libraries, `npm c
 npm test
 ```
 
-The 188 test cases cover configuration validation and channel list deduplication; cursor recovery, malformed state and atomic writes; deterministic extraction, Gemini failures and response parsing, and JSON encoded untrusted message content in the prompt; processor state recovery and event id collisions; distinct channel confirmation for alerts and updates; per field corroboration and withheld single channel fields; ETA midpoint, median and range behaviour with midnight crossings; publication baseline expiry; WhatsApp auth migration and exact unique group selection; and the WhatsApp lifecycle.
+The 198 test cases cover configuration validation and channel list deduplication; cursor recovery, malformed state and atomic writes; deterministic extraction, Gemini failures and response parsing, and JSON encoded untrusted message content in the prompt; processor state recovery and event id collisions; distinct channel confirmation for alerts and updates; per field corroboration and withheld single channel fields; ETA midpoint, median and range behaviour with midnight crossings; publication baseline expiry; WhatsApp auth migration and exact unique group selection; and the WhatsApp lifecycle.
 
 GitHub Actions (`.github/workflows/tests.yml`) runs on pushes and pull requests to `main`, `master` and `beta`: `npm ci`, an informational report of the full dependency audit, a blocking `npm audit --omit=dev`, a syntax check over `src` and `tests`, the Jest suite, and a Docker build that installs Chrome and runs a Chromium smoke test against the production dependency graph.
 

@@ -10,6 +10,21 @@ describe("centralized logger", () => {
             .toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     });
 
+    test("does not crash on an invalid configured time zone", () => {
+        const previous = process.env.LOG_TIME_ZONE;
+        process.env.LOG_TIME_ZONE = "Not/AZone";
+        jest.resetModules();
+        try {
+            const freshLogger = require("../src/utils/logger");
+            expect(freshLogger.formatTimestamp(new Date("2026-10-14T10:32:51.000Z")))
+                .toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        } finally {
+            if (previous === undefined) delete process.env.LOG_TIME_ZONE;
+            else process.env.LOG_TIME_ZONE = previous;
+            jest.resetModules();
+        }
+    });
+
     test("infers useful severity levels for operational outcomes", () => {
         expect(inferLevel("[Processor] Processing failed; message will be retried.")).toBe("ERROR");
         expect(inferLevel("[Verification] Waiting for independent confirmation.")).toBe("WARN");

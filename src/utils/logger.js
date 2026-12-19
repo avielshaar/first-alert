@@ -7,7 +7,19 @@
  * Existing log(message) calls remain supported.
  */
 
-const LOG_TIME_ZONE = process.env.LOG_TIME_ZONE || "Asia/Jerusalem";
+// Fall back for log formatting only, so an invalid LOG_TIME_ZONE cannot crash
+// the process before startup validation reports it as a configuration error.
+function resolveLogTimeZone() {
+    const configured = process.env.LOG_TIME_ZONE || "Asia/Jerusalem";
+    try {
+        new Intl.DateTimeFormat("en-CA", { timeZone: configured });
+        return configured;
+    } catch {
+        return "Asia/Jerusalem";
+    }
+}
+
+const LOG_TIME_ZONE = resolveLogTimeZone();
 
 function formatTimestamp(date = new Date()) {
     const parts = new Intl.DateTimeFormat("en-CA", {
